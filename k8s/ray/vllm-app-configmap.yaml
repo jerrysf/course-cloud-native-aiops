@@ -1,0 +1,41 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: vllm-app
+data:
+  vllm_app.py: |
+    from ray import serve
+    from fastapi import FastAPI
+    from pydantic import BaseModel
+    from vllm import LLM, SamplingParams
+    app = FastAPI()
+    class ChatRequest(BaseModel):
+      prompt: str
+      max_tokens: int = 128
+      temperature: float = 0.0
+    @serve.deployment(ray_actor_options={"num_gpus": 1})
+    @serve.ingress(app)
+    class VLLMServer:
+      def __init__(self):
+        self.model = None
+        self.dtype = "float16"
+        self.tensor_parallel_size = 1
+        self.gpu_memory_utilization = 0.9
+        self.llm = None
+      def reconfigure(self, config):
+        model = config.get("model", "TinyLlama/TinyLlama-1.1B-chat-v1.0")
+        dtype = config.get("dtype", "float16")
+        tps = int(config.get("tensor_parallel_size", 1))
+        gmu = float(config.get("gpu_memory_utilization", 0.9))
+        if self.llm is None or model != self.model or dtype != self.dtype or tps != self.tensor_parallel_size or gmu != self.gpu_memory_utilization:
+          self.model = model
+          self.dtype = dtype
+          self.tensor_parallel_size = tps
+          self.gpu_memory_utilization = gmu
+          self.llm = LLM(model=model, dtype=dtype, tensor_parallel_size=tps, gpu_memory_utilization=gmu)
+      @app.post("/v1/generate")
+      async def generate(self, req: ChatRequest):
+        params = SamplingParams(max_tokens=req.max_tokens, temperature=req.temperature)
+        outputs = self.llm.generate([req.prompt], params)
+        return {"text": outputs[0].outputs[0].text}
+    app = VLLMServer.bind()

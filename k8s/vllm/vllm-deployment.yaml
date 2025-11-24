@@ -1,0 +1,62 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vllm-openai
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: vllm-openai
+  template:
+    metadata:
+      labels:
+        app: vllm-openai
+    spec:
+      containers:
+        - name: vllm
+          image: ghcr.io/vllm-project/vllm-openai:latest
+          imagePullPolicy: IfNotPresent
+          args:
+            - --model
+            - TinyLlama/TinyLlama-1.1B-chat-v1.0
+            - --tensor-parallel-size
+            - "1"
+            - --gpu-memory-utilization
+            - "0.9"
+            - --dtype
+            - float16
+            - --max-num-seqs
+            - "16"
+          ports:
+            - containerPort: 8000
+          resources:
+            requests:
+              cpu: "2"
+              memory: "8Gi"
+              nvidia.com/gpu: "1"
+            limits:
+              cpu: "4"
+              memory: "16Gi"
+              nvidia.com/gpu: "1"
+          volumeMounts:
+            - name: model-cache
+              mountPath: /root/.cache/huggingface
+      volumes:
+        - name: model-cache
+          hostPath:
+            path: /tmp/k8s-model-cache
+            type: DirectoryOrCreate
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: vllm-openai
+spec:
+  selector:
+    app: vllm-openai
+  type: NodePort
+  ports:
+    - name: http
+      port: 8000
+      targetPort: 8000
+      nodePort: 30001

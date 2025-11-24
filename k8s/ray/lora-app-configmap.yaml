@@ -1,0 +1,44 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: lora-app
+data:
+  lora_app.py: |
+    from ray import serve
+    from fastapi import FastAPI
+    from pydantic import BaseModel
+    import torch
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+    from peft import PeftModel
+    app = FastAPI()
+    class ChatRequest(BaseModel):
+      prompt: str
+      max_tokens: int = 128
+      temperature: float = 0.0
+    @serve.deployment(ray_actor_options={"num_gpus": 1})
+    @serve.ingress(app)
+    class LoRAServer:
+      def __init__(self):
+        self.model = None
+        self.tokenizer = None
+        self.model_id = "TinyLlama/TinyLlama-1.1B-Chat-v1.0"
+        self.adapter_path = "/root/.cache/huggingface/lora_adapter"
+      def reconfigure(self, config):
+        self.model_id = config.get("model", self.model_id)
+        self.adapter_path = config.get("adapter_path", self.adapter_path)
+        tokenizer = AutoTokenizer.from_pretrained(self.model_id)
+        model = AutoModelForCausalLM.from_pretrained(self.model_id, torch_dtype=torch.bfloat16)
+        if torch.cuda.is_available():
+          model = model.to("cuda")
+        model = PeftModel.from_pretrained(model, self.adapter_path)
+        self.model = model
+        self.tokenizer = tokenizer
+      @app.post("/v1/generate")
+      async def generate(self, req: ChatRequest):
+        inputs = self.tokenizer([req.prompt], return_tensors="pt")
+        if torch.cuda.is_available():
+          inputs = {k: v.to("cuda") for k, v in inputs.items()}
+        outputs = self.model.generate(**inputs, max_new_tokens=req.max_tokens, do_sample=(req.temperature>0.0), temperature=req.temperature)
+        text = self.tokenizer.decode(outputs[0], skip_special_tokens=True)
+        return {"text": text}
+    app = LoRAServer.bind()

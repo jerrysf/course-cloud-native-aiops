@@ -1,0 +1,109 @@
+apiVersion: ray.io/v1
+kind: RayService
+metadata:
+  name: lora-rayservice
+spec:
+  serviceUnhealthyThreshold: 3
+  deploymentUnhealthyThreshold: 3
+  serveConfig:
+    import_path: lora_app:app
+    runtime_env:
+      pip:
+        - torch
+        - transformers
+        - peft
+      working_dir: null
+    deployments:
+      - name: LoRAServer
+        num_replicas: 1
+        ray_actor_options:
+          num_gpus: 1
+        autoscaling_config:
+          min_replicas: 1
+          max_replicas: 1
+        user_config:
+          model: TinyLlama/TinyLlama-1.1B-Chat-v1.0
+          adapter_path: /root/.cache/huggingface/lora_adapter
+  rayClusterConfig:
+    rayVersion: "2.3"
+    headGroupSpec:
+      rayStartParams:
+        num-cpus: "4"
+        dashboard-host: "0.0.0.0"
+        dashboard-port: "8265"
+      template:
+        spec:
+          metadata:
+            labels:
+              app: lora-rayservice-head
+          volumes:
+            - name: app-code
+              configMap:
+                name: lora-app
+            - name: model-cache
+              hostPath:
+                path: /tmp/k8s-model-cache
+                type: DirectoryOrCreate
+          containers:
+            - name: ray-head
+              image: rayproject/ray:2.3.0-gpu
+              imagePullPolicy: IfNotPresent
+              ports:
+                - containerPort: 8000
+              resources:
+                requests:
+                  cpu: "2"
+                  memory: "4Gi"
+                limits:
+                  cpu: "4"
+                  memory: "8Gi"
+              env:
+                - name: PYTHONPATH
+                  value: /home/ray/app
+              volumeMounts:
+                - name: app-code
+                  mountPath: /home/ray/app
+                - name: model-cache
+                  mountPath: /root/.cache/huggingface
+    workerGroupSpecs:
+      - groupName: lora-workers
+        replicas: 1
+        minReplicas: 1
+        maxReplicas: 1
+        rayStartParams:
+          num-cpus: "4"
+          num-gpus: "1"
+        template:
+          spec:
+            metadata:
+              labels:
+                app: lora-rayservice-worker
+            volumes:
+              - name: app-code
+                configMap:
+                  name: lora-app
+              - name: model-cache
+                hostPath:
+                  path: /tmp/k8s-model-cache
+                  type: DirectoryOrCreate
+            containers:
+              - name: ray-worker
+                image: rayproject/ray:2.3.0-gpu
+                imagePullPolicy: IfNotPresent
+                resources:
+                  requests:
+                    cpu: "2"
+                    memory: "8Gi"
+                    nvidia.com/gpu: "1"
+                  limits:
+                    cpu: "4"
+                    memory: "16Gi"
+                    nvidia.com/gpu: "1"
+                env:
+                  - name: PYTHONPATH
+                    value: /home/ray/app
+                volumeMounts:
+                  - name: app-code
+                    mountPath: /home/ray/app
+                  - name: model-cache
+                    mountPath: /root/.cache/huggingface

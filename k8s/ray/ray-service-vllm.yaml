@@ -1,0 +1,113 @@
+apiVersion: ray.io/v1
+kind: RayService
+metadata:
+  name: vllm-rayservice
+spec:
+  serviceUnhealthyThreshold: 3
+  deploymentUnhealthyThreshold: 3
+  serveConfig:
+    import_path: vllm_app:app
+    runtime_env:
+      pip:
+        - vllm
+        - ray[serve]
+        - torch
+        - transformers
+        - accelerate
+    deployments:
+      - name: VLLMServer
+        num_replicas: 1
+        ray_actor_options:
+          num_gpus: 1
+        autoscaling_config:
+          min_replicas: 1
+          max_replicas: 1
+          target_num_ongoing_requests_per_replica: 4
+        user_config:
+          model: TinyLlama/TinyLlama-1.1B-chat-v1.0
+          dtype: float16
+          tensor_parallel_size: 1
+          gpu_memory_utilization: 0.9
+  rayClusterConfig:
+    rayVersion: "2.3"
+    headGroupSpec:
+      rayStartParams:
+        num-cpus: "4"
+        dashboard-host: "0.0.0.0"
+        dashboard-port: "8265"
+      template:
+        spec:
+          metadata:
+            labels:
+              app: vllm-rayservice-head
+          volumes:
+            - name: app-code
+              configMap:
+                name: vllm-app
+            - name: model-cache
+              hostPath:
+                path: /tmp/k8s-model-cache
+                type: DirectoryOrCreate
+          containers:
+            - name: ray-head
+              image: rayproject/ray:2.3.0-gpu
+              imagePullPolicy: IfNotPresent
+              ports:
+                - containerPort: 8000
+              resources:
+                requests:
+                  cpu: "2"
+                  memory: "4Gi"
+                limits:
+                  cpu: "4"
+                  memory: "8Gi"
+              env:
+                - name: PYTHONPATH
+                  value: /home/ray/app
+              volumeMounts:
+                - name: app-code
+                  mountPath: /home/ray/app
+                - name: model-cache
+                  mountPath: /root/.cache/huggingface
+    workerGroupSpecs:
+      - groupName: serve-workers
+        replicas: 1
+        minReplicas: 1
+        maxReplicas: 1
+        rayStartParams:
+          num-cpus: "4"
+          num-gpus: "1"
+        template:
+          spec:
+            metadata:
+              labels:
+                app: vllm-rayservice-worker
+            volumes:
+              - name: app-code
+                configMap:
+                  name: vllm-app
+              - name: model-cache
+                hostPath:
+                  path: /tmp/k8s-model-cache
+                  type: DirectoryOrCreate
+            containers:
+              - name: ray-worker
+                image: rayproject/ray:2.3.0-gpu
+                imagePullPolicy: IfNotPresent
+                resources:
+                  requests:
+                    cpu: "2"
+                    memory: "8Gi"
+                    nvidia.com/gpu: "1"
+                  limits:
+                    cpu: "4"
+                    memory: "16Gi"
+                    nvidia.com/gpu: "1"
+                env:
+                  - name: PYTHONPATH
+                    value: /home/ray/app
+                volumeMounts:
+                  - name: app-code
+                    mountPath: /home/ray/app
+                  - name: model-cache
+                    mountPath: /root/.cache/huggingface

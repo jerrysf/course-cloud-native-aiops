@@ -1,0 +1,15 @@
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: prod-high
+value: 1000
+globalDefault: false
+description: prod inference priority
+---
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: dev-low
+value: 100
+globalDefault: false
+description: dev debug priority

@@ -1,0 +1,8 @@
+driver:
+  enabled: false
+toolkit:
+  enabled: true
+devicePlugin:
+  enabled: true
+dcgmExporter:
+  enabled: true

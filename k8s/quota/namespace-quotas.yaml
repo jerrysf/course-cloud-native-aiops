@@ -1,0 +1,9 @@
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: gpu-quota
+  namespace: ai-lab
+spec:
+  hard:
+    requests.nvidia.com/gpu: "20"
+    limits.nvidia.com/gpu: "20"

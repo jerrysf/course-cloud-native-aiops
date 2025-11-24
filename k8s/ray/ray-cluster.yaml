@@ -1,0 +1,51 @@
+apiVersion: ray.io/v1
+kind: RayCluster
+metadata:
+  name: ray-cluster
+spec:
+  rayVersion: "2.3"
+  headGroupSpec:
+    serviceType: ClusterIP
+    rayStartParams:
+      num-cpus: "4"
+      dashboard-host: "0.0.0.0"
+      dashboard-port: "8265"
+    template:
+      spec:
+        containers:
+          - name: ray-head
+            image: rayproject/ray:2.3.0-gpu
+            imagePullPolicy: IfNotPresent
+            ports:
+              - containerPort: 6379
+              - containerPort: 8265
+            resources:
+              requests:
+                cpu: "2"
+                memory: "4Gi"
+              limits:
+                cpu: "4"
+                memory: "8Gi"
+  workerGroupSpecs:
+    - groupName: workers
+      replicas: 1
+      minReplicas: 1
+      maxReplicas: 1
+      rayStartParams:
+        num-cpus: "4"
+        num-gpus: "1"
+      template:
+        spec:
+          containers:
+            - name: ray-worker
+              image: rayproject/ray:2.3.0-gpu
+              imagePullPolicy: IfNotPresent
+              resources:
+                requests:
+                  cpu: "2"
+                  memory: "8Gi"
+                  nvidia.com/gpu: "1"
+                limits:
+                  cpu: "4"
+                  memory: "16Gi"
+                  nvidia.com/gpu: "1"

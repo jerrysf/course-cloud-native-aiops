@@ -1,0 +1,141 @@
+apiVersion: ray.io/v1alpha1
+kind: RayJob
+metadata:
+  name: real-lora-finetune
+spec:
+  shutdownAfterJobFinishes: true
+  ttlSecondsAfterFinished: 600
+  runtimeEnvYAML: |
+    pip:
+      - torch
+      - transformers==4.38.0
+      - peft==0.8.2
+      - datasets
+      - accelerate
+      - bitsandbytes
+      - ray[train]
+  entrypoint: |
+    python - << 'PY'
+    import ray
+    import torch
+    from ray import train
+    from ray.train import ScalingConfig
+    from ray.train.torch import TorchTrainer
+    from transformers import AutoModelForCausalLM, AutoTokenizer, TrainingArguments
+    from peft import LoraConfig, get_peft_model, TaskType
+    from datasets import Dataset
+
+    # --- 1. 准备一个稍微真实一点的小数据集 (无需下载) ---
+    def get_dummy_dataset():
+        # 5条不同的数据,覆盖 DevOps/AI 领域
+        base_data = [
+            {"text": "Human: 什么是云原生? Assistant: 云原生是一种构建和运行应用程序的方法，充分利用了云计算模型。"},
+            {"text": "Human: Kubernetes 是什么? Assistant: Kubernetes 是一个开源的容器编排引擎，用于自动化部署、扩展和管理容器化应用。"},
+            {"text": "Human: 解释一下 Ray? Assistant: Ray 是一个开源的统一计算框架，可以轻松扩展 AI 和 Python 工作负载。"},
+            {"text": "Human: DevOps 的核心是什么? Assistant: DevOps 的核心是促进开发和运维团队之间的协作，通过自动化流程加快交付速度。"},
+            {"text": "Human: 什么是 LoRA? Assistant: LoRA 是一种高效的微调技术，通过冻结预训练模型权重并注入可训练的低秩分解矩阵来减少参数量。"}
+        ]
+        
+        # 重复 10 次，凑够 50 条数据，让训练能跑几个 Step
+        data = base_data * 10 
+        return Dataset.from_list(data)
+    
+    # --- 2. 训练函数 ---
+    def train_func(config):
+        model_id = "TinyLlama/TinyLlama-1.1B-Chat-v1.0"
+        # 加载分词器
+        tokenizer = AutoTokenizer.from_pretrained(model_id)
+        tokenizer.pad_token = tokenizer.eos_token
+        # 加载模型
+        model = AutoModelForCausalLM.from_pretrained(model_id, torch_dtype=torch.bfloat16)
+        # LoRA 配置
+        peft_config = LoraConfig(
+            task_type=TaskType.CAUSAL_LM,
+            inference_mode=False,
+            r=8,
+            lora_alpha=32,
+            lora_dropout=0.1,
+        )
+        model = get_peft_model(model, peft_config)
+        model.print_trainable_parameters()
+
+        # 数据处理
+        dataset = get_dummy_dataset()
+        def tokenize(element):
+            return tokenizer(element["text"], truncation=True, padding="max_length", max_length=128)
+        dataset = dataset.map(tokenize, batched=True)
+ 
+        # 训练参数
+        training_args = TrainingArguments(
+            output_dir="tmp_trainer",
+            per_device_train_batch_size=4,
+            num_train_epochs=3,
+            learning_rate=2e-4,
+            logging_steps=10,
+            save_strategy="no",
+            use_cpu=False,
+        )
+
+        from transformers import Trainer, DataCollatorForLanguageModeling
+        trainer = Trainer(
+            model=model,
+            args=training_args,
+            train_dataset=dataset,
+            data_collator=DataCollatorForLanguageModeling(tokenizer, mlm=False),
+        )
+        trainer.train()
+        model.save_pretrained("/root/.cache/huggingface/lora_adapter")
+
+    # --- 3. 启动 Ray Train ---
+    ray.init()
+    scaling_config = ScalingConfig(num_workers=1, use_gpu=True)
+    trainer = TorchTrainer(train_loop_per_worker=train_func, scaling_config=scaling_config)
+    result = trainer.fit()
+    print(f"Final Result: {result.metrics}")
+    PY
+  rayClusterSpec:
+    rayVersion: "2.9.0"
+    headGroupSpec:
+      rayStartParams:
+        dashboard-host: "0.0.0.0"
+      template:
+        spec:
+          volumes:
+            - name: model-cache
+              hostPath:
+                path: /tmp/k8s-model-cache
+                type: DirectoryOrCreate
+          containers:
+            - name: ray-head
+              image: rayproject/ray:2.9.0-gpu
+              resources:
+                limits:
+                  cpu: "2"
+                  memory: "4Gi"
+              volumeMounts:
+                - name: model-cache
+                  mountPath: /root/.cache/huggingface
+    workerGroupSpecs:
+      - replicas: 1
+        minReplicas: 1
+        maxReplicas: 1
+        groupName: gpu-group
+        rayStartParams: {}
+        template:
+          spec:
+            volumes:
+              - name: model-cache
+                hostPath:
+                  path: /tmp/k8s-model-cache
+                  type: DirectoryOrCreate
+            containers:
+              - name: ray-worker
+                image: rayproject/ray:2.9.0-gpu
+                resources:
+                  limits:
+                    cpu: "4"
+                    memory: "16Gi"
+                    nvidia.com/gpu: "1"
+                volumeMounts:
+                  - name: model-cache
+                    mountPath: /root/.cache/huggingface
